@@ -1,6 +1,5 @@
 export interface RateLimiter {
   check(key: string): { allowed: boolean; retryAfterSec: number };
-  size(): number;
 }
 
 interface Bucket {
@@ -14,7 +13,10 @@ interface Bucket {
 const WINDOW_MS = 60_000;
 export const MAX_TRACKED = 10_000;
 
-export function createRateLimiter(opts: { rpm: number; now: () => number }): RateLimiter {
+export function createRateLimiter(opts: {
+  rpm: number;
+  now: () => number;
+}): RateLimiter & { size(): number } {
   const { rpm } = opts;
   if (!Number.isFinite(rpm) || rpm <= 0) {
     throw new Error(`rate limiter rpm must be a positive finite number, got ${rpm}`);

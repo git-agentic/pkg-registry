@@ -158,6 +158,21 @@ describe("createRateLimiter (token bucket)", () => {
     assert.equal(allowed, 59);
   });
 
+  test("a refreshed bucket survives a sweep that reclaims the expired ones", () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter({ rpm: 60, now: clock.now });
+    for (let i = 0; i < 60; i++) rl.check("old");
+    for (let i = 0; i < MAX_TRACKED - 1; i++) rl.check(`k${i}`);
+    clock.advance(59_900);
+    assert.equal(rl.check("old").allowed, true);
+    clock.advance(100);
+    assert.equal(rl.check("newcomer").allowed, true);
+    assert.equal(rl.size(), 2);
+    let allowed = 0;
+    while (rl.check("old").allowed) allowed++;
+    assert.ok(allowed <= 59, `old kept its balance, got ${allowed} more requests`);
+  });
+
   test("a backward clock never subtracts tokens (NTP safety)", () => {
     const clock = fakeClock(10_000);
     const rl = createRateLimiter({ rpm: 2, now: clock.now });
