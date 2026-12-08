@@ -121,6 +121,43 @@ describe("createRateLimiter (token bucket)", () => {
     assert.equal(rl.check("a").allowed, false, "returning to the earlier time earns no token");
   });
 
+  test("a clock rollback after idle buckets were reclaimed cannot earn a second burst", () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter({ rpm: 60, now: clock.now });
+    for (let i = 0; i < 60; i++) rl.check("a");
+    for (let i = 0; i < MAX_TRACKED; i++) rl.check(`k${i}`);
+    clock.advance(60_000);
+    assert.equal(rl.check("trigger").allowed, true);
+    clock.advance(-30_000);
+    for (let i = 0; i < 60; i++) assert.equal(rl.check("a").allowed, true, `reclaimed bucket request ${i}`);
+    assert.equal(rl.check("a").allowed, false);
+    clock.advance(30_000);
+    assert.equal(rl.check("a").allowed, false, "the rolled-back interval is not credited again");
+  });
+
+  test("a refused newcomer's Retry-After is the time until the oldest bucket goes idle", () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter({ rpm: 1, now: clock.now });
+    for (let i = 0; i < MAX_TRACKED; i++) rl.check(`k${i}`);
+    clock.advance(15_000);
+    assert.deepEqual(rl.check("newcomer"), { allowed: false, retryAfterSec: 45 });
+    clock.advance(44_500);
+    assert.deepEqual(rl.check("newcomer"), { allowed: false, retryAfterSec: 1 });
+    clock.advance(500);
+    assert.equal(rl.check("newcomer").allowed, true);
+  });
+
+  test("a bucket reclaimed after a full window allows exactly rpm requests, as a retained one does", () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter({ rpm: 59, now: clock.now });
+    for (let i = 0; i < 59; i++) rl.check("a");
+    assert.equal(rl.check("a").allowed, false);
+    clock.advance(60_000);
+    let allowed = 0;
+    while (rl.check("a").allowed) allowed++;
+    assert.equal(allowed, 59);
+  });
+
   test("a backward clock never subtracts tokens (NTP safety)", () => {
     const clock = fakeClock(10_000);
     const rl = createRateLimiter({ rpm: 2, now: clock.now });

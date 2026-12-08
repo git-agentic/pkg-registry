@@ -69,5 +69,11 @@ All four env vars parse fail-closed at startup (malformed ⇒ FATAL).
   actionable 413; the operator raises the env var.
 - Shared network deployments should still front the proxy with infra rate
   limiting — the in-process limiter is a backstop, not a replacement.
+- The limiter tracks at most 10,000 keys and never resets a live bucket to
+  make room: only buckets idle for a full window are reclaimed. While 10,000
+  live buckets exist, untracked keys get a 429 whose Retry-After is the time
+  until the oldest bucket goes idle; sustained activity can keep the table full,
+  so that is not a guarantee of admission. This favors never granting a false
+  allow over admitting new clients during a distinct-key flood.
 - Scoring, caching semantics, and packument transparency are unchanged
   (invariants #1–#6).
