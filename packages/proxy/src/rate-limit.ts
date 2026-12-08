@@ -20,11 +20,16 @@ export function createRateLimiter(opts: { rpm: number; now: () => number }): Rat
   const refillPerMs = rpm / WINDOW_MS;
   const buckets = new Map<string, Bucket>();
 
-  function evict(t: number): void {
+  function dropIdle(t: number): void {
     for (const [k, b] of buckets) {
-      if (buckets.size < MAX_TRACKED && t - b.last < WINDOW_MS) return;
+      if (t - b.last < WINDOW_MS) return;
       buckets.delete(k);
     }
+  }
+
+  function untrackedRetryAfterSec(t: number): number {
+    const oldest = buckets.values().next().value as Bucket;
+    return Math.max(1, Math.ceil((WINDOW_MS - (t - oldest.last)) / 1000));
   }
 
   return {
@@ -35,9 +40,12 @@ export function createRateLimiter(opts: { rpm: number; now: () => number }): Rat
       if (b) {
         buckets.delete(key);
         b.tokens = Math.min(capacity, b.tokens + Math.max(0, t - b.last) * refillPerMs);
-        b.last = t;
+        b.last = Math.max(b.last, t);
       } else {
-        if (buckets.size >= MAX_TRACKED) evict(t);
+        if (buckets.size >= MAX_TRACKED) dropIdle(t);
+        if (buckets.size >= MAX_TRACKED) {
+          return { allowed: false, retryAfterSec: untrackedRetryAfterSec(t) };
+        }
         b = { tokens: capacity, last: t };
       }
       buckets.set(key, b);

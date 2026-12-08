@@ -56,21 +56,43 @@ describe("createRateLimiter (token bucket)", () => {
   test("a sustained active-key flood never grows tracked keys past MAX_TRACKED", () => {
     const clock = fakeClock();
     const rl = createRateLimiter({ rpm: 2, now: clock.now });
-    const tracked = () => rl.size();
     for (let i = 0; i < MAX_TRACKED * 3; i++) {
       rl.check(`k${i}`);
-      rl.check(`k${i}`);
       clock.advance(1);
-      assert.ok(tracked() <= MAX_TRACKED, `tracked ${tracked()} exceeded the bound at key ${i}`);
+      assert.ok(rl.size() <= MAX_TRACKED, `tracked ${rl.size()} exceeded the bound at key ${i}`);
     }
-    assert.equal(tracked(), MAX_TRACKED);
+    assert.equal(rl.size(), MAX_TRACKED);
   });
 
-  test("a hot key keeps being limited while a flood of distinct keys churns the map", () => {
+  test("an untracked key is refused with a positive Retry-After while the map is full of live buckets", () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter({ rpm: 1, now: clock.now });
+    for (let i = 0; i < MAX_TRACKED; i++) {
+      rl.check(`k${i}`);
+      clock.advance(1);
+    }
+    const refused = rl.check("newcomer");
+    assert.equal(refused.allowed, false);
+    assert.ok(refused.retryAfterSec >= 1 && refused.retryAfterSec <= 60);
+    assert.equal(rl.size(), MAX_TRACKED, "the refused key is not tracked");
+  });
+
+  test("an exhausted key never regains a burst because other keys flooded the map", () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter({ rpm: 1, now: clock.now });
+    assert.equal(rl.check("victim").allowed, true);
+    assert.equal(rl.check("victim").allowed, false);
+    for (let i = 0; i < MAX_TRACKED * 2; i++) {
+      rl.check(`flood${i}`);
+      clock.advance(1);
+    }
+    assert.equal(rl.check("victim").allowed, false, "flooding did not reset the victim's bucket");
+  });
+
+  test("a hot key keeps being limited while distinct keys flood", () => {
     const clock = fakeClock();
     const rl = createRateLimiter({ rpm: 3, now: clock.now });
     rl.check("hot"); rl.check("hot"); rl.check("hot");
-    assert.equal(rl.check("hot").allowed, false);
     for (let i = 0; i < MAX_TRACKED * 2; i++) {
       rl.check(`flood${i}`);
       clock.advance(1);
@@ -78,34 +100,25 @@ describe("createRateLimiter (token bucket)", () => {
     }
   });
 
-  test("a fresh key is still admitted and then limited when the map is full", () => {
+  test("buckets idle for a full window are reclaimed, so new keys are admitted again", () => {
     const clock = fakeClock();
     const rl = createRateLimiter({ rpm: 1, now: clock.now });
     for (let i = 0; i < MAX_TRACKED; i++) rl.check(`k${i}`);
-    assert.equal(rl.check("newcomer").allowed, true, "a new key is not refused when full");
-    assert.equal(rl.check("newcomer").allowed, false, "and is limited on its second request");
-  });
-
-  test("the least recently used key is the one evicted", () => {
-    const clock = fakeClock();
-    const rl = createRateLimiter({ rpm: 1, now: clock.now });
-    for (let i = 0; i < MAX_TRACKED; i++) {
-      rl.check(`k${i}`);
-      clock.advance(1);
-    }
-    assert.equal(rl.check("k0").allowed, false, "touching k0 keeps it tracked and limited");
-    rl.check("extra");
-    assert.equal(rl.check("k0").allowed, false, "k0 was refreshed so it survived the eviction");
-    assert.equal(rl.check("k1").allowed, true, "k1 was the oldest, so it was evicted and starts fresh");
-  });
-
-  test("idle buckets past the window are dropped even when their stored tokens are low", () => {
-    const clock = fakeClock();
-    const rl = createRateLimiter({ rpm: 1, now: clock.now });
-    for (let i = 0; i < MAX_TRACKED; i++) rl.check(`k${i}`);
+    assert.equal(rl.check("blocked").allowed, false);
     clock.advance(60_000);
-    rl.check("fresh");
+    assert.equal(rl.check("fresh").allowed, true);
     assert.equal(rl.size(), 1);
+  });
+
+  test("a clock that rolls back and recovers does not credit the same interval twice", () => {
+    const clock = fakeClock(10_000);
+    const rl = createRateLimiter({ rpm: 60, now: clock.now });
+    for (let i = 0; i < 60; i++) rl.check("a");
+    assert.equal(rl.check("a").allowed, false);
+    clock.advance(-1_000);
+    assert.equal(rl.check("a").allowed, false);
+    clock.advance(1_000);
+    assert.equal(rl.check("a").allowed, false, "returning to the earlier time earns no token");
   });
 
   test("a backward clock never subtracts tokens (NTP safety)", () => {
