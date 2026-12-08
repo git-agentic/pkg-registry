@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { createRateLimiter } from "../src/rate-limit.js";
+import { MAX_TRACKED, createRateLimiter } from "../src/rate-limit.js";
 
 /** A mutable fake clock in milliseconds. */
 function fakeClock(start = 0) {
@@ -51,6 +51,61 @@ describe("createRateLimiter (token bucket)", () => {
     const clock = fakeClock();
     assert.throws(() => createRateLimiter({ rpm: 0, now: clock.now }), /positive finite/);
     assert.throws(() => createRateLimiter({ rpm: -1, now: clock.now }), /positive finite/);
+  });
+
+  test("a sustained active-key flood never grows tracked keys past MAX_TRACKED", () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter({ rpm: 2, now: clock.now });
+    const tracked = () => rl.size();
+    for (let i = 0; i < MAX_TRACKED * 3; i++) {
+      rl.check(`k${i}`);
+      rl.check(`k${i}`);
+      clock.advance(1);
+      assert.ok(tracked() <= MAX_TRACKED, `tracked ${tracked()} exceeded the bound at key ${i}`);
+    }
+    assert.equal(tracked(), MAX_TRACKED);
+  });
+
+  test("a hot key keeps being limited while a flood of distinct keys churns the map", () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter({ rpm: 3, now: clock.now });
+    rl.check("hot"); rl.check("hot"); rl.check("hot");
+    assert.equal(rl.check("hot").allowed, false);
+    for (let i = 0; i < MAX_TRACKED * 2; i++) {
+      rl.check(`flood${i}`);
+      clock.advance(1);
+      if (i % 100 === 0) assert.equal(rl.check("hot").allowed, false, `hot key escaped at flood ${i}`);
+    }
+  });
+
+  test("a fresh key is still admitted and then limited when the map is full", () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter({ rpm: 1, now: clock.now });
+    for (let i = 0; i < MAX_TRACKED; i++) rl.check(`k${i}`);
+    assert.equal(rl.check("newcomer").allowed, true, "a new key is not refused when full");
+    assert.equal(rl.check("newcomer").allowed, false, "and is limited on its second request");
+  });
+
+  test("the least recently used key is the one evicted", () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter({ rpm: 1, now: clock.now });
+    for (let i = 0; i < MAX_TRACKED; i++) {
+      rl.check(`k${i}`);
+      clock.advance(1);
+    }
+    assert.equal(rl.check("k0").allowed, false, "touching k0 keeps it tracked and limited");
+    rl.check("extra");
+    assert.equal(rl.check("k0").allowed, false, "k0 was refreshed so it survived the eviction");
+    assert.equal(rl.check("k1").allowed, true, "k1 was the oldest, so it was evicted and starts fresh");
+  });
+
+  test("idle buckets past the window are dropped even when their stored tokens are low", () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter({ rpm: 1, now: clock.now });
+    for (let i = 0; i < MAX_TRACKED; i++) rl.check(`k${i}`);
+    clock.advance(60_000);
+    rl.check("fresh");
+    assert.equal(rl.size(), 1);
   });
 
   test("a backward clock never subtracts tokens (NTP safety)", () => {

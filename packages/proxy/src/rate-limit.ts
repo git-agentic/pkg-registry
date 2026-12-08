@@ -1,22 +1,15 @@
-/**
- * In-process token-bucket rate limiter (Phase 24, ADR-0037). Pure: the clock is
- * injected (deterministic tests, no wall-clock). One bucket per key; capacity =
- * rpm, refilling at rpm tokens per 60s. A lightweight sweep bounds the bucket
- * map under many distinct keys. This is a backstop — shared deployments should
- * still front the proxy with infra rate limiting.
- */
-
 export interface RateLimiter {
   check(key: string): { allowed: boolean; retryAfterSec: number };
+  size(): number;
 }
 
 interface Bucket {
   tokens: number;
-  last: number; // ms timestamp of the last refill
+  last: number;
 }
 
 const WINDOW_MS = 60_000;
-const MAX_TRACKED = 10_000; // sweep idle-full buckets once the map exceeds this
+export const MAX_TRACKED = 10_000;
 
 export function createRateLimiter(opts: { rpm: number; now: () => number }): RateLimiter {
   const { rpm, now } = opts;
@@ -27,26 +20,27 @@ export function createRateLimiter(opts: { rpm: number; now: () => number }): Rat
   const refillPerMs = rpm / WINDOW_MS;
   const buckets = new Map<string, Bucket>();
 
-  function sweep(t: number): void {
+  function evict(t: number): void {
     for (const [k, b] of buckets) {
-      // A full bucket untouched for a full window is indistinguishable from a
-      // never-seen key, so it is safe to drop.
-      if (t - b.last >= WINDOW_MS && b.tokens >= capacity) buckets.delete(k);
+      if (buckets.size < MAX_TRACKED && t - b.last < WINDOW_MS) return;
+      buckets.delete(k);
     }
   }
 
   return {
+    size: () => buckets.size,
     check(key: string) {
       const t = now();
       let b = buckets.get(key);
-      if (!b) {
-        if (buckets.size >= MAX_TRACKED) sweep(t);
-        b = { tokens: capacity, last: t };
-        buckets.set(key, b);
-      } else {
+      if (b) {
+        buckets.delete(key);
         b.tokens = Math.min(capacity, b.tokens + Math.max(0, t - b.last) * refillPerMs);
         b.last = t;
+      } else {
+        if (buckets.size >= MAX_TRACKED) evict(t);
+        b = { tokens: capacity, last: t };
       }
+      buckets.set(key, b);
       if (b.tokens >= 1) {
         b.tokens -= 1;
         return { allowed: true, retryAfterSec: 0 };
