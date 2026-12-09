@@ -231,10 +231,10 @@ function resolvePositiveInt(name: string): number | undefined {
   }
 }
 
-function resolveRateLimiter(): RateLimiter | undefined {
+export function resolveRateLimiter(): RateLimiter | undefined {
   const rpm = resolvePositiveInt("SENTINEL_RATE_LIMIT_RPM");
   if (rpm === undefined) return undefined;
-  return createRateLimiter({ rpm, now: () => Date.now() });
+  return createRateLimiter({ rpm, now: () => performance.now() });
 }
 
 function resolveAutoQuarantine(authEnabled: boolean): boolean {

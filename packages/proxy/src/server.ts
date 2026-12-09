@@ -71,7 +71,7 @@ import { ApprovalRequestStore } from "./approval-requests.js";
 import { makeAuthz } from "./authz.js";
 import { isLoopbackHost } from "./net-config.js";
 import type { HistoryDb } from "./history-db.js";
-import type { RateLimiter } from "./rate-limit.js";
+import { rateLimitKey, type RateLimiter } from "./rate-limit.js";
 
 export type ProxyPolicy = "observe" | "block";
 export type RegistryMode = "on" | "off";
@@ -231,11 +231,13 @@ export function createServer(opts: ServerOptions) {
   const rateLimiter = opts.rateLimiter;
   const rateGate: express.RequestHandler = rateLimiter
     ? (req, res, next) => {
-        const key = req.socket.remoteAddress ?? "unknown";
-        const { allowed, retryAfterSec } = rateLimiter.check(key);
+        const { allowed, retryAfterSec, reason } = rateLimiter.check(rateLimitKey(req.socket.remoteAddress));
         if (allowed) return next();
         res.setHeader("Retry-After", String(retryAfterSec));
-        return res.status(429).json({ error: "rate limit exceeded — retry later or raise SENTINEL_RATE_LIMIT_RPM" });
+        const error = reason === "table-full"
+          ? "rate limiter source table full — too many distinct sources are active; retry later (SENTINEL_RATE_LIMIT_RPM does not change this bound)"
+          : "rate limit exceeded — retry later or raise SENTINEL_RATE_LIMIT_RPM";
+        return res.status(429).json({ error });
       }
     : (_req, _res, next) => next();
   // npm-compatible endpoints are a byte-preserving tunnel to the configured
