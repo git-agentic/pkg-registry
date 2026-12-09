@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { DEFAULT_POLICY } from "@git-agentic/sentinel-core";
 import { createServer } from "../src/server.js";
-import { createRateLimiter } from "../src/rate-limit.js";
+import { createRateLimiter, type RateLimiter } from "../src/rate-limit.js";
 import { AuditStore } from "../src/store.js";
 import { LocalFixtureUpstream } from "../src/upstream.js";
 import { ApprovalStore } from "../src/approvals.js";
@@ -24,8 +24,8 @@ function ensureFixtures(): void {
   execFileSync("npx", ["tsx", join(REPO_ROOT, "scripts", "make-fixtures.ts")], { cwd: REPO_ROOT, stdio: "ignore" });
 }
 
-function boot(rpm?: number): Promise<{ server: Server; base: string }> {
-  const rateLimiter = rpm ? createRateLimiter({ rpm, now: () => Date.now() }) : undefined;
+function boot(rpm?: number, limiter?: RateLimiter): Promise<{ server: Server; base: string }> {
+  const rateLimiter = limiter ?? (rpm ? createRateLimiter({ rpm, now: () => Date.now() }) : undefined);
   const app = createServer({
     upstream: new LocalFixtureUpstream(FIXTURES), store: new AuditStore(),
     approvals: new ApprovalStore(), enterprisePolicy: DEFAULT_POLICY,
@@ -50,6 +50,20 @@ describe("rate limiting on expensive endpoints (ADR-0037)", () => {
       const limited = await auditTree(base);
       assert.equal(limited.status, 429);
       assert.ok(Number(limited.headers.get("retry-after")) >= 1);
+    } finally { server.close(); }
+  });
+
+  test("a full source table 429s with a distinct message and keys by normalized address", async () => {
+    const keys: string[] = [];
+    const limiter: RateLimiter = { check: (key) => { keys.push(key); return { allowed: false, retryAfterSec: 7, reason: "table-full" }; } };
+    const { server, base } = await boot(undefined, limiter);
+    try {
+      const res = await auditTree(base);
+      assert.equal(res.status, 429);
+      assert.equal(res.headers.get("retry-after"), "7");
+      const { error } = (await res.json()) as { error: string };
+      assert.match(error, /source table full/);
+      assert.deepEqual(keys, ["127.0.0.1"]);
     } finally { server.close(); }
   });
 

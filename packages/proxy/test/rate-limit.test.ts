@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
-import { MAX_TRACKED, createRateLimiter } from "../src/rate-limit.js";
+import { afterEach, describe, mock, test } from "node:test";
+import { MAX_TRACKED, createRateLimiter, rateLimitKey, type RateLimiter } from "../src/rate-limit.js";
+import { resolveRateLimiter } from "../src/index.js";
 
 /** A mutable fake clock in milliseconds. */
 function fakeClock(start = 0) {
@@ -140,9 +141,9 @@ describe("createRateLimiter (token bucket)", () => {
     const rl = createRateLimiter({ rpm: 1, now: clock.now });
     for (let i = 0; i < MAX_TRACKED; i++) rl.check(`k${i}`);
     clock.advance(15_000);
-    assert.deepEqual(rl.check("newcomer"), { allowed: false, retryAfterSec: 45 });
+    assert.deepEqual(rl.check("newcomer"), { allowed: false, retryAfterSec: 45, reason: "table-full" });
     clock.advance(44_500);
-    assert.deepEqual(rl.check("newcomer"), { allowed: false, retryAfterSec: 1 });
+    assert.deepEqual(rl.check("newcomer"), { allowed: false, retryAfterSec: 1, reason: "table-full" });
     clock.advance(500);
     assert.equal(rl.check("newcomer").allowed, true);
   });
@@ -170,7 +171,18 @@ describe("createRateLimiter (token bucket)", () => {
     assert.equal(rl.size(), 2);
     let allowed = 0;
     while (rl.check("old").allowed) allowed++;
-    assert.ok(allowed <= 59, `old kept its balance, got ${allowed} more requests`);
+    assert.ok(allowed >= 58 && allowed <= 59, `old kept its balance, got ${allowed} more requests`);
+  });
+
+  test("a full table refuses newcomers with the table-full reason; a per-key denial carries none", () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter({ rpm: 1, now: clock.now });
+    rl.check("a");
+    assert.equal(rl.check("a").reason, undefined);
+    for (let i = 0; i < MAX_TRACKED; i++) rl.check(`k${i}`);
+    const refused = rl.check("newcomer");
+    assert.equal(refused.allowed, false);
+    assert.equal(refused.reason, "table-full");
   });
 
   test("a backward clock never subtracts tokens (NTP safety)", () => {
@@ -180,5 +192,91 @@ describe("createRateLimiter (token bucket)", () => {
     clock.advance(-5_000); // clock jumps backward
     assert.equal(rl.check("a").allowed, true); // still has the 2nd token; no negative refill
     assert.equal(rl.check("a").allowed, false); // bucket now empty, not over-refilled
+  });
+});
+
+describe("rateLimitKey (client address normalization)", () => {
+  test("IPv4 addresses are kept exactly", () => {
+    assert.equal(rateLimitKey("203.0.113.7"), "203.0.113.7");
+  });
+
+  test("IPv4-mapped IPv6 collapses to the IPv4 address, dotted and hex", () => {
+    assert.equal(rateLimitKey("::ffff:1.2.3.4"), "1.2.3.4");
+    assert.equal(rateLimitKey("::FFFF:102:304"), "1.2.3.4");
+    assert.equal(rateLimitKey("::ffff:7f00:1"), "127.0.0.1");
+    assert.equal(rateLimitKey("0:0:0:0:0:ffff:7f00:1"), "127.0.0.1");
+  });
+
+  test("distinct IPv4 clients never share a key through the mapped form", () => {
+    assert.notEqual(rateLimitKey("::ffff:1.2.3.4"), rateLimitKey("::ffff:1.2.3.5"));
+    assert.notEqual(rateLimitKey("::ffff:7f00:1"), rateLimitKey("::ffff:7f00:2"));
+  });
+
+  test("native IPv6 is masked to its /64 across compressed, full, uppercase and zone forms", () => {
+    const key = rateLimitKey("2001:db8:1:2::1");
+    assert.equal(key, "2001:db8:1:2::/64");
+    assert.equal(rateLimitKey("2001:0db8:0001:0002:aaaa:bbbb:cccc:dddd"), key);
+    assert.equal(rateLimitKey("2001:DB8:1:2:ffff:ffff:ffff:ffff"), key);
+    assert.equal(rateLimitKey("2001:db8:1:2::ffff"), key);
+    assert.equal(rateLimitKey("fe80::1%eth0"), "fe80:0:0:0::/64");
+    assert.equal(rateLimitKey("fe80::2%eth0"), rateLimitKey("fe80::1%wlan0"));
+  });
+
+  test("distinct /64 prefixes stay separate", () => {
+    assert.notEqual(rateLimitKey("2001:db8:1:2::1"), rateLimitKey("2001:db8:1:3::1"));
+    assert.notEqual(rateLimitKey("2001:db8:1:2::1"), rateLimitKey("2001:db8:2:2::1"));
+  });
+
+  test("loopback and unspecified IPv6 normalize deterministically", () => {
+    assert.equal(rateLimitKey("::1"), "0:0:0:0::/64");
+    assert.equal(rateLimitKey("::"), "0:0:0:0::/64");
+  });
+
+  test("missing, empty and malformed addresses share the fixed fallback key", () => {
+    for (const bad of [undefined, "", "not-an-ip", "1.2.3", "2001:db8::1::2", "2001:db8:::1", "::ffff:1.2.3.999", "%eth0", "203.0.113.7%eth0", "fe80::1%", "::1%"]) {
+      assert.equal(rateLimitKey(bad), "unknown", String(bad));
+    }
+  });
+
+  test("one /64 minting many addresses occupies a single bucket", () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter({ rpm: 2, now: clock.now });
+    for (let i = 0; i < 50; i++) rl.check(rateLimitKey(`2001:db8:1:2:${i.toString(16)}::1`));
+    assert.equal(rl.size(), 1);
+  });
+
+  test("hosts in one /64 share a budget while a neighbouring /64 and an IPv4 client do not", () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter({ rpm: 1, now: clock.now });
+    assert.equal(rl.check(rateLimitKey("2001:db8:1:2::1")).allowed, true);
+    assert.equal(rl.check(rateLimitKey("2001:db8:1:2:9::9")).allowed, false);
+    assert.equal(rl.check(rateLimitKey("2001:db8:1:3::1")).allowed, true);
+    assert.equal(rl.check(rateLimitKey("::ffff:1.2.3.4")).allowed, true);
+    assert.equal(rl.check(rateLimitKey("::ffff:1.2.3.5")).allowed, true);
+  });
+});
+
+describe("resolveRateLimiter (monotonic clock)", () => {
+  const saved = process.env.SENTINEL_RATE_LIMIT_RPM;
+  afterEach(() => {
+    mock.restoreAll();
+    if (saved === undefined) delete process.env.SENTINEL_RATE_LIMIT_RPM;
+    else process.env.SENTINEL_RATE_LIMIT_RPM = saved;
+  });
+
+  test("wall-clock steps do not refill a bucket; performance.now drives refill", () => {
+    process.env.SENTINEL_RATE_LIMIT_RPM = "60";
+    let mono = 1_000;
+    mock.method(performance, "now", () => mono);
+    let wall = 1_700_000_000_000;
+    mock.method(Date, "now", () => wall);
+    const rl = resolveRateLimiter() as RateLimiter;
+    for (let i = 0; i < 60; i++) assert.equal(rl.check("a").allowed, true);
+    assert.equal(rl.check("a").allowed, false);
+    wall += 3_600_000;
+    assert.equal(rl.check("a").allowed, false, "a forward wall-clock step earns no tokens");
+    wall -= 7_200_000;
+    mono += 1_000;
+    assert.equal(rl.check("a").allowed, true, "a backward wall-clock step does not pause refill");
   });
 });

@@ -1157,7 +1157,11 @@ throttle protects the expensive read endpoints. Phase 24 closes all four:
   clock, capacity = rpm refilling over a 60s window) gates
   `POST /-/audit-tree`, `GET /-/explain/*`, and `POST /-/policy/preview`
   when `SENTINEL_RATE_LIMIT_RPM` is set, keyed by `req.socket.remoteAddress`
-  (not `X-Forwarded-For` — spoofable without a trusted-proxy config). An
+  (not `X-Forwarded-For` — spoofable without a trusted-proxy config), via
+  `rateLimitKey`: IPv4 exact, IPv4-mapped IPv6 reduced to its IPv4 address,
+  native IPv6 masked to its `/64`, anything unparseable one shared `unknown`
+  key. The clock is `performance.now()` (monotonic). A full tracking table
+  (`MAX_TRACKED`) refuses newcomers with a distinct 429 (internal reason `table-full`, client message `rate limiter source table full …`). An
   over-limit request gets `429` + `Retry-After`. The install-gate paths
   (`/-/*` tarball/packument routes) are never rate-limited — coalescing and
   the integrity cache already make them cheap, and throttling installs would
