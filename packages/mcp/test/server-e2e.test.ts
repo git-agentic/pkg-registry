@@ -15,8 +15,8 @@ import { PrivatePackageStore } from "../../proxy/src/private-store.js";
 import { ViolationStore } from "../../proxy/src/violations.js";
 import { ApprovalRequestStore } from "../../proxy/src/approval-requests.js";
 import { ProxyClient } from "../src/client.js";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Client } from "@modelcontextprotocol/client";
+import { InMemoryTransport } from "@modelcontextprotocol/client";
 import { createMcpServer } from "../src/index.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
