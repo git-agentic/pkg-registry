@@ -35,8 +35,10 @@ function parseIPv6(address: string): number[] | undefined {
 
 export function rateLimitKey(remoteAddress: string | undefined): string {
   if (!remoteAddress) return UNKNOWN_SOURCE_KEY;
-  const address = remoteAddress.split("%")[0] as string;
-  if (isIPv4(address)) return address;
+  if (isIPv4(remoteAddress)) return remoteAddress;
+  const zoneAt = remoteAddress.indexOf("%");
+  if (zoneAt === remoteAddress.length - 1) return UNKNOWN_SOURCE_KEY;
+  const address = zoneAt === -1 ? remoteAddress : remoteAddress.slice(0, zoneAt);
   if (!isIPv6(address)) return UNKNOWN_SOURCE_KEY;
   const groups = parseIPv6(address);
   if (!groups) return UNKNOWN_SOURCE_KEY;

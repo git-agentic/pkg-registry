@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, mock, test } from "node:test";
-import { MAX_TRACKED, UNKNOWN_SOURCE_KEY, createRateLimiter, rateLimitKey, type RateLimiter } from "../src/rate-limit.js";
+import { MAX_TRACKED, createRateLimiter, rateLimitKey, type RateLimiter } from "../src/rate-limit.js";
 import { resolveRateLimiter } from "../src/index.js";
 
 /** A mutable fake clock in milliseconds. */
@@ -233,8 +233,8 @@ describe("rateLimitKey (client address normalization)", () => {
   });
 
   test("missing, empty and malformed addresses share the fixed fallback key", () => {
-    for (const bad of [undefined, "", "not-an-ip", "1.2.3", "2001:db8::1::2", "2001:db8:::1", "::ffff:1.2.3.999", "%eth0"]) {
-      assert.equal(rateLimitKey(bad), UNKNOWN_SOURCE_KEY, String(bad));
+    for (const bad of [undefined, "", "not-an-ip", "1.2.3", "2001:db8::1::2", "2001:db8:::1", "::ffff:1.2.3.999", "%eth0", "203.0.113.7%eth0", "fe80::1%", "::1%"]) {
+      assert.equal(rateLimitKey(bad), "unknown", String(bad));
     }
   });
 
