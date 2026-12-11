@@ -106,22 +106,22 @@ export async function extractTarball(
   let entryCount = 0;
   let truncated = false;
   let failure: Error | null = null;
+  let rejected: string | null = null;
 
   // The parser is used for FILE EXTRACTION only (retain ≤2 MiB text files, count
   // File entries and total entries). It is NOT the byte-cap authority — the
-  // gunzip below is. node-tar's Parser auto-detects the gzip magic and only
-  // unzips when present, so the decompressed tar bytes we feed it (no magic) are
-  // parsed as plain tar.
+  // gunzip below is. node-tar's Parser never decompresses, so the decompressed tar
+  // bytes we feed it are parsed as plain tar.
   const parser = new tar.Parser();
-  parser.on("entry", (entry: tar.ReadEntry) => {
-    if (truncated) {
-      entry.resume();
-      return;
-    }
+  let onBody: ((c: Buffer) => void) | null = null;
+  let onEntryEnd: (() => void) | null = null;
+  const onEntry = (entry: tar.EntryData): void => {
+    onBody = null;
+    onEntryEnd = null;
+    if (truncated) return;
     entryCount += 1;
     if (entryCount > maxFiles) {
       truncated = true;
-      entry.resume();
       return;
     }
     // `null` ⇒ npm would not extract it (escapes the root / no name): never retained.
@@ -160,7 +160,7 @@ export async function extractTarball(
     let bytes = 0;
     const prefixChunks: Buffer[] = [];
     let prefixLen = 0;
-    entry.on("data", (c: Buffer) => {
+    onBody = (c: Buffer) => {
       if (isFile) {
         bytes += c.length;
         if (prefixLen < MAGIC_PREFIX_BYTES) {
@@ -170,8 +170,8 @@ export async function extractTarball(
         }
         if (!truncated && bytes <= MAX_FILE_BYTES) chunks.push(c);
       }
-    });
-    entry.on("end", () => {
+    };
+    onEntryEnd = () => {
       if (truncated || !isFile) return;
       // A Windows client installs `package\setup.js` as setup.js while POSIX keeps a literal name (or
       // drops it): when the readings differ, retain under both so rules see whatever either installs.
@@ -225,16 +225,24 @@ export async function extractTarball(
           unscanned.push({ path, size: bytes, kind: isLargeCode ? "large-code" : "native" });
         }
       }
-    });
-    entry.on("error", (e: unknown) => { failure = e instanceof Error ? e : new Error(String(e)); });
-  });
-  parser.on("error", (e: unknown) => { failure = e instanceof Error ? e : new Error(String(e)); });
-
-  // Resolve on the parser's own 'end' event, not the writable-side 'finish'
-  // callback passed to `.end()` — 'finish' can fire before every entry's
-  // 'data'/'end' handlers have run, which would return an incomplete `files`
-  // for larger tarballs. Set this up before feeding so it can't be missed.
-  const done = new Promise<void>((resolve) => parser.on("end", () => resolve()));
+    };
+  };
+  const drain = (): void => {
+    try {
+      for (let ev = parser.next(); ev; ev = parser.next()) {
+        if (ev.type === "entry") onEntry(ev.entry);
+        else if (ev.type === "body") onBody?.(Buffer.from(ev.data));
+        else if (ev.type === "entryEnd") onEntryEnd?.();
+      }
+    } catch (e) {
+      if (e instanceof Error && (e as { code?: string }).code === "TAR_BAD_ARCHIVE") {
+        if (/maxMetaEntrySize/.test(e.message)) {
+          truncated = true;
+          unpackedSize += (e as { header?: { size?: number } }).header?.size ?? 0;
+        } else rejected = e.message;
+      } else failure = e instanceof Error ? e : new Error(String(e));
+    }
+  };
 
   const isGzip = tgz.length >= 2 && tgz[0] === 0x1f && tgz[1] === 0x8b;
 
@@ -246,15 +254,15 @@ export async function extractTarball(
     let head = Buffer.alloc(0);
     let headChecked = false;
     gunzip.on("data", (chunk: Buffer) => {
-      if (truncated || failure) return;
+      if (truncated || failure || rejected) return;
       unpackedSize += chunk.length;
       if (unpackedSize > maxUnpacked) {
         truncated = true;
         gunzip.destroy();
         return;
       }
-      // The tar Parser auto-detects gzip/zstd, so a compressed payload inside the
-      // gzip would be decompressed by it, past our cap. Refuse nested compression.
+      // The tar Parser does not decompress, so a compressed payload inside the
+      // gzip would reach it as opaque bytes. Refuse nested compression.
       if (!headChecked) {
         head = Buffer.concat([head, chunk.subarray(0, MAGIC_PREFIX_BYTES)]);
         if (head.length >= 6) headChecked = true;
@@ -268,8 +276,9 @@ export async function extractTarball(
       // entry handler may set `truncated` (entry-count cap) or `failure`
       // (malformed tar) synchronously during this write — if so, stop
       // decompressing the rest of the payload.
-      parser.write(chunk);
-      if (truncated || failure) gunzip.destroy();
+      parser.push(chunk);
+      drain();
+      if (truncated || failure || rejected) gunzip.destroy();
     });
     // A destroy()-induced abort/premature-close error is expected on the
     // truncate path and must not clobber a genuine gzip/tar failure. Only
@@ -288,23 +297,25 @@ export async function extractTarball(
     const SLICE = 256 * 1024;
     // A raw zstd (or other compressed) stream would be decompressed by the Parser, uncounted.
     if (classifyContent(tgz.subarray(0, MAGIC_PREFIX_BYTES)).class === "compressed") truncated = true;
-    for (let off = 0; off < tgz.length && !truncated && !failure; off += SLICE) {
+    for (let off = 0; off < tgz.length && !truncated && !failure && !rejected; off += SLICE) {
       const chunk = tgz.subarray(off, off + SLICE);
       unpackedSize += chunk.length;
       if (unpackedSize > maxUnpacked) { truncated = true; break; }
-      parser.write(chunk);
+      parser.push(chunk);
+      drain();
     }
   }
 
-  if (!truncated && !failure) {
+  if (!truncated && !failure && !rejected) {
     parser.end();
-    await done;
+    drain();
   }
   if (failure) throw failure;
   const manifestConfusion: string[] = [];
   if (packageManifestEntryCount > 1) manifestConfusion.push(`${packageManifestEntryCount} entries land on the root package.json (npm keeps the last one)`);
   if (manifestVariant) manifestConfusion.push("the root package.json entry is spelled with different case or path form than package/package.json");
   if (pathCollision) manifestConfusion.push("a path collision between tar readings: a Windows-reading entry path lands on another retained file");
+  if (rejected) manifestConfusion.push(`the tar parser rejected the archive (${rejected}) while npm's extractor may still install the entry`);
   if (manifestOversized) manifestConfusion.push("the root package.json is over 2 MiB and cannot be scanned");
   return { files, packageManifestEntryCount, manifestConfusion, unpackedSize, fileCount, truncated, unscanned, unscannedTotals, contentMismatch, contentMismatchTotals };
 }

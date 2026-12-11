@@ -241,7 +241,7 @@ enforcement is tested with benign probe packages.
 ## Stack & versions (July 2026)
 
 Node + TypeScript, npm workspaces (`core`, `proxy`, `sandbox`, `cli`, `mcp`,
-`action`, `steward` — `action` is the GitHub Action, bin `sentinel-ci`), Express 5, `tar` 7,
+`action`, `steward` — `action` is the GitHub Action, bin `sentinel-ci`), Express 5, `tar` 8,
 `commander` 15, `yaml` 2 (`@git-agentic/sentinel-core` only — pnpm/yarn-berry lockfile
 parsing), `semver` 7 (`@git-agentic/sentinel-core` vulnerability range matching), tests on
 `node:test` + `tsx`. Developed against **Node 24 (Active LTS)**; Node 22
