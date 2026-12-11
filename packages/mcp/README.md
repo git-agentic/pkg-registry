@@ -31,6 +31,14 @@ and `sentinel_request_approval` (request-only, never a grant). See the
 [Sentinel repository](https://github.com/git-agentic/pkg-registry) for the
 full documentation.
 
+## Protocol
+
+The server speaks MCP `2026-07-28` over stdio: no `initialize`, a per-request
+`_meta` envelope, `server/discover`, and `ttlMs` / `cacheScope: "private"` cache
+hints on `server/discover` and `tools/list` (tools sorted by name). A legacy
+`initialize` opening is still served for clients that have not moved yet; the
+connection's era is fixed by its first message.
+
 ## License
 
 Apache-2.0
