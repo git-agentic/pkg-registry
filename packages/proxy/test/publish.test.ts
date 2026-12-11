@@ -9,7 +9,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { gzipSync } from "node:zlib";
-import { createSync as createTarSync, replaceSync as replaceTarSync, extractSync as extractTarSync } from "tar";
+import { c as createTar, r as replaceTar, x as extractTar } from "tar";
 import { createServer } from "../src/server.js";
 import { AuditStore } from "../src/store.js";
 import { ApprovalStore } from "../src/approvals.js";
@@ -44,11 +44,11 @@ function bindPackageIdentity(tgz: Buffer, name: string, version: string): Buffer
   try {
     mkdirSync(extracted);
     writeFileSync(input, tgz);
-    extractTarSync({ cwd: extracted, file: input });
+    extractTar({ cwd: extracted, file: input, sync: true });
     const manifestPath = join(extracted, "package", "package.json");
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
     writeFileSync(manifestPath, JSON.stringify({ ...manifest, name, version }));
-    createTarSync({ cwd: extracted, file: output, gzip: true }, ["package"]);
+    createTar({ cwd: extracted, file: output, gzip: true, sync: true }, ["package"]);
     return readFileSync(output);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -62,9 +62,9 @@ function duplicateManifestTarball(name: string, version: string): Buffer {
   try {
     mkdirSync(dirname(manifestPath), { recursive: true });
     writeFileSync(manifestPath, JSON.stringify({ name, version }));
-    createTarSync({ cwd: dir, file: archive }, ["package/package.json"]);
+    createTar({ cwd: dir, file: archive, sync: true }, ["package/package.json"]);
     writeFileSync(manifestPath, JSON.stringify({ name: "attacker-decoy", version: "9.9.9" }));
-    replaceTarSync({ cwd: dir, file: archive }, ["package/package.json"]);
+    replaceTar({ cwd: dir, file: archive, sync: true }, ["package/package.json"]);
     return gzipSync(readFileSync(archive));
   } finally {
     rmSync(dir, { recursive: true, force: true });

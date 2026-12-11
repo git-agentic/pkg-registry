@@ -48,7 +48,7 @@
     "acorn": "^8.14.0",
     "acorn-walk": "^8.3.4",
     "semver": "^7.7.1",
-    "tar": "^8.1.7",
+    "tar": "^7.5.16",
     "yaml": "^2.9.0"
   },
   "devDependencies": {
