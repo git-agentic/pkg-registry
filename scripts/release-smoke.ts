@@ -6,7 +6,7 @@
 //   - every declared bin starts (--help/--version where supported; controlled
 //     startup/config-validation otherwise)
 //   - the proxy boots, serves the dashboard, and shuts down cleanly
-//   - the MCP server answers an initialize handshake
+//   - the MCP server negotiates 2026-07-28 over stdio and lists its tools
 //   - the steward fail-closes on missing config and boots with full config
 //   - internal @git-agentic/sentinel-* dependencies resolve from the packed tarballs only
 //
@@ -20,6 +20,8 @@ import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const WORKSPACES = ["core", "proxy", "sandbox", "cli", "mcp", "action", "steward"] as const;
@@ -217,24 +219,18 @@ await checkAsync("sentinel-proxy boots, serves dashboard, exits cleanly", async 
   });
 });
 
-await checkAsync("sentinel-mcp answers initialize", async () => {
-  const child = spawn(bin("sentinel-mcp"), [], { cwd: proj, env: process.env, stdio: ["pipe", "pipe", "pipe"] });
-  let out = "";
-  child.stdout!.on("data", (d: Buffer) => { out += d.toString(); });
+await checkAsync("sentinel-mcp serves MCP 2026-07-28 over stdio", async () => {
+  const client = new Client({ name: "smoke", version: "0.0.0" }, { versionNegotiation: { mode: "auto" } });
   try {
-    child.stdin!.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "smoke", version: "0.0.0" } } }) + "\n");
-    await new Promise<void>((resolvePromise, reject) => {
-      const t = setTimeout(() => reject(new Error(`no initialize response — output: ${out.slice(0, 500)}`)), 10000);
-      const iv = setInterval(() => {
-        if (out.includes('"serverInfo"') || out.includes('"result"')) { clearTimeout(t); clearInterval(iv); resolvePromise(); }
-        if (child.exitCode !== null) { clearTimeout(t); clearInterval(iv); reject(new Error(`exited ${child.exitCode}: ${out.slice(0, 500)}`)); }
-      }, 50);
-    });
-    return "initialize → result";
+    await client.connect(new StdioClientTransport({ command: bin("sentinel-mcp"), cwd: proj, env: process.env as Record<string, string> }));
+    const version = client.getNegotiatedProtocolVersion();
+    if (version !== "2026-07-28") throw new Error(`negotiated ${version}, expected 2026-07-28`);
+    if (!client.getInstructions()) throw new Error("server/discover returned no instructions");
+    const names = (await client.listTools()).tools.map((t) => t.name);
+    if (names.length === 0 || names.join() !== [...names].sort().join()) throw new Error(`tools/list empty or unsorted: ${names.join(",")}`);
+    return `server/discover + tools/list → ${names.length} tools on ${version}`;
   } finally {
-    child.kill("SIGTERM");
-    await new Promise((r) => setTimeout(r, 200));
-    if (child.exitCode === null) child.kill("SIGKILL");
+    await client.close();
   }
 });
 
